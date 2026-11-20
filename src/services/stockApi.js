@@ -13,3 +13,11 @@ export async function getHistoryData(range = '1d') {
   }
   return res.json();
 }
+
+export async function getFxRate() {
+  const res = await fetch('/api/fx');
+  if (!res.ok) {
+    throw new Error(`匯率獲取失敗 (${res.status})`);
+  }
+  return res.json();
+}
