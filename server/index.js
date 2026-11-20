@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import { getUsdTwd } from '../api/fx.js';
 
 const app = express();
 const PORT = 3001;
@@ -183,6 +184,16 @@ app.get('/api/history', async (req, res) => {
   } catch (error) {
     console.error('Error fetching history:', error.message);
     res.status(500).json({ error: '無法獲取歷史走勢', details: error.message });
+  }
+});
+
+// GET /api/fx  美金兌台幣即時匯率
+app.get('/api/fx', async (req, res) => {
+  try {
+    res.json(await getUsdTwd());
+  } catch (error) {
+    console.error('Error fetching USD/TWD:', error.message);
+    res.status(500).json({ error: '無法獲取美金兌台幣匯率', details: error.message });
   }
 });
 

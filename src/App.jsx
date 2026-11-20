@@ -1,5 +1,7 @@
 import React from 'react';
 import { useStockData } from './hooks/useStockData';
+import { useFxRate } from './hooks/useFxRate';
+import FxRateCard from './components/FxRateCard';
 import Header from './components/Header';
 import HeroRatioCard from './components/HeroRatioCard';
 import StockCard from './components/StockCard';
@@ -21,6 +23,7 @@ export default function App() {
     chartLoading,
     refreshNow
   } = useStockData();
+  const { fx, fxLoading, fxError, fxUpdated } = useFxRate();
 
   if (loading && !data) {
     return (
@@ -58,6 +61,16 @@ export default function App() {
 
         {/* 核心比值大卡片 */}
         <HeroRatioCard ratio={data?.ratio} />
+
+        {/* 美金兌台幣即時匯率 */}
+        <FxRateCard
+          fx={fx}
+          loading={fxLoading}
+          error={fxError}
+          lastUpdated={fxUpdated}
+          tslaPrice={data?.tsla?.price}
+          spcxPrice={data?.spcx?.price}
+        />
 
         {/* 雙股卡片網格 */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mb-6">
