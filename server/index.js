@@ -1,0 +1,191 @@
+import express from 'express';
+import cors from 'cors';
+
+const app = express();
+const PORT = 3001;
+
+app.use(cors());
+app.use(express.json());
+
+const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
+
+let quoteCache = null;
+let lastQuoteFetchTime = 0;
+const CACHE_TTL_MS = 5000; // 5 秒防過度頻繁請求保護
+
+async function fetchYahooChart(symbol, range = '1d', interval = '1m') {
+  const url = `https://query2.finance.yahoo.com/v8/finance/chart/${symbol}?range=${range}&interval=${interval}`;
+  const response = await fetch(url, {
+    headers: { 'User-Agent': USER_AGENT }
+  });
+  if (!response.ok) {
+    throw new Error(`Yahoo API error for ${symbol}: ${response.status} ${response.statusText}`);
+  }
+  const json = await response.json();
+  const result = json?.chart?.result?.[0];
+  if (!result) {
+    throw new Error(`Invalid data received for ${symbol}`);
+  }
+  return result;
+}
+
+function parseQuoteData(chartResult, fallbackName) {
+  const meta = chartResult.meta;
+  const quote = chartResult.indicators?.quote?.[0] || {};
+  
+  const currentPrice = meta.regularMarketPrice ?? meta.chartPreviousClose ?? 0;
+  const prevClose = meta.chartPreviousClose ?? meta.previousClose ?? currentPrice;
+  const change = +(currentPrice - prevClose).toFixed(4);
+  const changePercent = prevClose ? +((change / prevClose) * 100).toFixed(2) : 0;
+  
+  // 計算當日最高/最低
+  const highs = (quote.high || []).filter(h => h != null);
+  const lows = (quote.low || []).filter(l => l != null);
+  const dayHigh = meta.regularMarketDayHigh ?? (highs.length ? Math.max(...highs) : currentPrice);
+  const dayLow = meta.regularMarketDayLow ?? (lows.length ? Math.min(...lows) : currentPrice);
+
+  return {
+    symbol: meta.symbol,
+    name: fallbackName,
+    price: currentPrice,
+    change,
+    changePercent,
+    dayHigh: +dayHigh.toFixed(2),
+    dayLow: +dayLow.toFixed(2),
+    previousClose: +prevClose.toFixed(2),
+    currency: meta.currency || 'USD',
+    marketState: meta.marketState || 'CLOSED',
+    regularMarketTime: meta.regularMarketTime
+  };
+}
+
+// GET /api/quote
+app.get('/api/quote', async (req, res) => {
+  const now = Date.now();
+  if (quoteCache && (now - lastQuoteFetchTime < CACHE_TTL_MS)) {
+    return res.json(quoteCache);
+  }
+
+  try {
+    const [tslaChart, spcxChart] = await Promise.all([
+      fetchYahooChart('TSLA', '1d', '1m'),
+      fetchYahooChart('SPCX', '1d', '1m')
+    ]);
+
+    const tsla = parseQuoteData(tslaChart, 'Tesla, Inc.');
+    const spcx = parseQuoteData(spcxChart, 'SpaceX');
+
+    const ratioCurrent = spcx.price > 0 ? +(tsla.price / spcx.price).toFixed(4) : 0;
+    const ratioPrev = spcx.previousClose > 0 ? +(tsla.previousClose / spcx.previousClose).toFixed(4) : ratioCurrent;
+    const ratioChange = +(ratioCurrent - ratioPrev).toFixed(4);
+    const ratioChangePercent = ratioPrev ? +((ratioChange / ratioPrev) * 100).toFixed(2) : 0;
+    const ratioInverse = ratioCurrent > 0 ? +(1 / ratioCurrent).toFixed(4) : 0;
+
+    const marketState = tsla.marketState || 'CLOSED';
+    const isOpen = marketState === 'REGULAR';
+    
+    let stateLabel = '已收盤';
+    if (marketState === 'REGULAR') stateLabel = '美股開盤中';
+    else if (marketState === 'PRE') stateLabel = '盤前交易';
+    else if (marketState === 'POST') stateLabel = '盤後交易';
+
+    const responseData = {
+      tsla,
+      spcx,
+      ratio: {
+        current: ratioCurrent,
+        inverse: ratioInverse,
+        change: ratioChange,
+        changePercent: ratioChangePercent,
+        previousRatio: ratioPrev
+      },
+      market: {
+        state: marketState,
+        stateLabel,
+        isOpen
+      },
+      timestamp: now,
+      isStale: false
+    };
+
+    quoteCache = responseData;
+    lastQuoteFetchTime = now;
+    res.json(responseData);
+  } catch (error) {
+    console.error('Error fetching quotes:', error.message);
+    if (quoteCache) {
+      return res.json({ ...quoteCache, isStale: true });
+    }
+    res.status(500).json({ error: '無法獲取股票報價', details: error.message });
+  }
+});
+
+// GET /api/history?range=1d|5d|1mo
+app.get('/api/history', async (req, res) => {
+  const range = req.query.range || '1d';
+  let interval = '5m';
+  if (range === '5d') interval = '15m';
+  if (range === '1mo') interval = '1d';
+
+  try {
+    const [tslaChart, spcxChart] = await Promise.all([
+      fetchYahooChart('TSLA', range, interval),
+      fetchYahooChart('SPCX', range, interval)
+    ]);
+
+    const tslaTimes = tslaChart.timestamp || [];
+    const tslaCloses = tslaChart.indicators?.quote?.[0]?.close || [];
+    const spcxTimes = spcxChart.timestamp || [];
+    const spcxCloses = spcxChart.indicators?.quote?.[0]?.close || [];
+
+    // 建立 SPCX 時間戳快速查詢表
+    const spcxMap = new Map();
+    for (let i = 0; i < spcxTimes.length; i++) {
+      if (spcxCloses[i] != null) {
+        spcxMap.set(spcxTimes[i], spcxCloses[i]);
+      }
+    }
+
+    const series = [];
+    for (let i = 0; i < tslaTimes.length; i++) {
+      const t = tslaTimes[i];
+      const tslaPrice = tslaCloses[i];
+      if (tslaPrice == null) continue;
+
+      // 找尋最相近之 SPCX 時間點價格 (容許前後 60 秒誤差)
+      let spcxPrice = spcxMap.get(t);
+      if (spcxPrice == null) {
+        for (let offset = -60; offset <= 60; offset += 30) {
+          if (spcxMap.has(t + offset)) {
+            spcxPrice = spcxMap.get(t + offset);
+            break;
+          }
+        }
+      }
+
+      if (spcxPrice && spcxPrice > 0) {
+        const dateObj = new Date(t * 1000);
+        const timeLabel = range === '1d' 
+          ? dateObj.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'America/New_York' })
+          : `${dateObj.getMonth() + 1}/${dateObj.getDate()} ${dateObj.getHours()}:00`;
+
+        series.push({
+          timestamp: t * 1000,
+          timeLabel,
+          tsla: +tslaPrice.toFixed(2),
+          spcx: +spcxPrice.toFixed(2),
+          ratio: +(tslaPrice / spcxPrice).toFixed(4)
+        });
+      }
+    }
+
+    res.json({ range, series });
+  } catch (error) {
+    console.error('Error fetching history:', error.message);
+    res.status(500).json({ error: '無法獲取歷史走勢', details: error.message });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`[API Server] Running at http://localhost:${PORT}`);
+});
