@@ -44,6 +44,7 @@ export default function App() {
           marketState={data?.market?.state}
           stateLabel={data?.market?.stateLabel}
           isOpen={data?.market?.isOpen}
+          isTrading={data?.market?.isTrading}
           countdown={countdown}
           onRefresh={refreshNow}
           isRefreshing={refreshing}

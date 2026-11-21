@@ -57,15 +57,14 @@ export function useStockData() {
     fetchHistory(chartRange);
   }, [chartRange, fetchHistory]);
 
-  // 60秒倒數計時器與美股盤中自動輪詢
+  // 60秒倒數計時器：盤前、盤中、盤後皆每分鐘自動輪詢
+  const isTrading = data?.market?.isTrading ?? data?.market?.isOpen ?? false;
   useEffect(() => {
-    const isMarketOpen = data?.market?.isOpen ?? false;
-    
     // 每 1 秒計時一次
     const timer = setInterval(() => {
       setCountdown((prev) => {
-        // 若休市中，不主動每分鐘輪詢，固定維持 60
-        if (!isMarketOpen) {
+        // 休市中不顯示倒數，固定維持 60
+        if (!isTrading) {
           return 60;
         }
 
@@ -77,8 +76,14 @@ export function useStockData() {
       });
     }, 1000);
 
-    return () => clearInterval(timer);
-  }, [data?.market?.isOpen, fetchQuote]);
+    // 休市中每 5 分鐘低頻檢查一次，盤前一開始就能自動恢復輪詢
+    const idleCheck = !isTrading ? setInterval(() => fetchQuote(), 5 * 60 * 1000) : null;
+
+    return () => {
+      clearInterval(timer);
+      if (idleCheck) clearInterval(idleCheck);
+    };
+  }, [isTrading, fetchQuote]);
 
   return {
     data,

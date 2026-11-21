@@ -5,6 +5,7 @@ export default function Header({
   marketState, 
   stateLabel, 
   isOpen, 
+  isTrading,
   countdown, 
   onRefresh, 
   isRefreshing, 
@@ -48,7 +49,7 @@ export default function Header({
         {/* 倒數計時指示 */}
         <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-mono glass-card text-slate-300">
           <Clock className="w-3.5 h-3.5 text-slate-400" />
-          {isOpen ? (
+          {(isTrading ?? isOpen) ? (
             <span>每分自動更新: <strong className="text-sky-400">{countdown}s</strong></span>
           ) : (
             <span className="text-slate-400">休市中 (暫停輪詢)</span>
